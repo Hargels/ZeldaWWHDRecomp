@@ -5,7 +5,7 @@ name: android-gamepad
 
 on:
   push:
-    branches: ["**"]
+    branches: ["**", "!thor-fill"]
     paths:
       - "android-gamepad/**"
       - "android/app/src/main/java/org/wwhdrecomp/wwhd/TouchLayout.java"
