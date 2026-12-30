@@ -127,6 +127,27 @@ int main() {
     assert(gy(pane(tv, 1)) == -320 && gs(pane(tv, 0)) == 1);                                 // the TV is as it was
     assert(ldf32(pane(pad, 1) + 0x20) == -320 && ldf32(pane(pad, 0) + 0x38) == 1);           // the game's own values
     assert(content_of(pane(pad, 2)) == 1 && content_of(pane(pad, 3)) == 0 && content_of(pane(pad, 0)) == 0);
+    // the layer that darkens the GamePad: a full tint, quarters of one, a sign in the middle and a captured picture
+    {
+        const uint32_t dim = base + 0x4000;
+        make(dim, "RootPane", 0, 0, 0, 1280, 720);
+        make(pane(dim, 0), "N_All_00", dim, 0, 0, 0, 0);
+        make(pane(dim, 1), "W_Any_00", pane(dim, 0), 0, 0, 1280, 720);
+        make(pane(dim, 2), "P_Any_00", pane(dim, 0), -320, 180, 640, 360);
+        make(pane(dim, 3), "P_Any_01", pane(dim, 0), 0, 0, 200, 200);
+        make(pane(dim, 4), "PF_Pictograph_00", pane(dim, 0), 0, 0, 1280, 720);
+        draw(dim, false); calc(dim);
+        assert(about(gs(pane(dim, 1)), ky) && gy(pane(dim, 1)) == 0 && content_of(pane(dim, 1)) == 0);
+        assert(about(gs(pane(dim, 2)), ky) && about(gy(pane(dim, 2)), 180 * ky) && content_of(pane(dim, 2)) == 0);
+        assert(gs(pane(dim, 3)) == 1 && content_of(pane(dim, 3)) == 1);
+        assert(gs(pane(dim, 4)) == 1 && content_of(pane(dim, 4)) == 1);
+        assert(ldf32(pane(dim, 2) + 0x20) == 180 && ldf32(pane(dim, 2) + 0x38) == 1 && ldf32(pane(dim, 1) + 0x34) == 1);
+        // the same pane in a large layout is a menu's own part: as it was
+        for (int i = 5; i < 32; i++) make(dim + 0x2000 + 0x100 * i, "P_Icon_00", pane(dim, 0), 0, 0, 50, 50);
+        assert(content_of(pane(dim, 1)) == 1);
+        st8(dim + 0x44, 0x11); st8(pane(dim, 1) + 0x44, 0x11); calc(dim);
+        assert(gs(pane(dim, 1)) == 1);
+    }
     // the player's own rules win, and a layout that was calculated follows them
     store(std::make_shared<const std::vector<Rule>>(std::vector<Rule>{{"L_BtnItemIcon_00", "", false, 0.5f, 0, 0, 1.25f}, {"N_MenuBtn_00", "", false}}));
     calc(pad);

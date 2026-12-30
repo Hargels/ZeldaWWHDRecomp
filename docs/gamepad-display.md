@@ -166,5 +166,6 @@ rule move or grow. Touch follows the panes. The design is described in `runtime/
 
 While it is on, the settings folder has `gamepad-panes.txt`: every GamePad layout drawn, its panes and their places.
 Rules go into `gamepad-fill.txt` beside it, one per line, read again within a second of a change:
-`NAME [in PARENT] [edge] [up=1] [dx=0] [dy=0] [scale=1]`. `up=1` moves a pane with the top edge, `up=-1` with the
-bottom one, `edge` with the one it is near; `scale` sizes it both ways alike.
+`NAME [in PARENT] [edge] [tall] [up=1] [dx=0] [dy=0] [scale=1]`. `up=1` moves a pane with the top edge, `up=-1` with the
+bottom one, `edge` with the one it is near; `scale` sizes it both ways alike; `tall` makes a tint
+as much taller as the picture. The layer that darkens the GamePad while it cannot be used covers it by itself.

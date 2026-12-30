@@ -710,6 +710,34 @@ bool pad_background(uint32_t pane) {
     const auto* r = rule_of(pane);
     return r && r->rule == panes::Rule::Fill;
 }
+// where the game has a pane in its layout (units from the centre, without this file's moves), and its parents' size
+struct RootPlace { float y, px, py; };
+RootPlace root_place(uint32_t pane) {
+    RootPlace at{(float)ldf32(pane + kPaneTrans + 4), 1, 1};
+    uint32_t p = ld32(pane + kPaneParent);
+    for (int i = 0; i < 32 && p && ld32(p + kPaneParent); i++, p = ld32(p + kPaneParent)) {
+        const float psy = (float)ldf32(p + kPaneScale + 4);
+        at.y = (float)ldf32(p + kPaneTrans + 4) + psy * at.y;
+        at.px *= (float)ldf32(p + kPaneScale), at.py *= psy;
+    }
+    return at;
+}
+int count_panes(uint32_t pane, int limit, int depth = 0) {
+    int n = 1;
+    const uint32_t sentinel = pane + kPaneChildren;
+    if (depth < 32)
+        for (uint32_t ch = ld32(sentinel); ch && ch != sentinel && n <= limit; ch = ld32(ch)) n += count_panes(ch, limit - n, depth + 1);
+    return n;
+}
+// a tint over the whole GamePad (gamepad_fill.h curtain)
+bool pad_curtain(uint32_t pane) {
+    if (!is_leaf(pane) || !ld32(pane + kPaneParent)) return false;
+    const auto at = root_place(pane);
+    const float w = (float)ldf32(pane + kPaneSize) * std::fabs((float)ldf32(pane + kPaneScale) * at.px);
+    const float h = (float)ldf32(pane + kPaneSize + 4) * std::fabs((float)ldf32(pane + kPaneScale + 4) * at.py);
+    return gamepad_fill::curtain(name_of(pane), at.y, w, h) &&
+           count_panes(root_of(pane), gamepad_fill::kCurtainPanes) <= gamepad_fill::kCurtainPanes;
+}
 void calculate_pad_pane(Cpu* c) {
     const uint32_t pane = c->r[3];
     const float ky = g_pad_ky.load(std::memory_order_relaxed);
@@ -717,20 +745,18 @@ void calculate_pad_pane(Cpu* c) {
     const float sx = (float)ldf32(pane + kPaneScale), sy = (float)ldf32(pane + kPaneScale + 4);
     float nx = tx, ny = ty, nsx = sx, nsy = sy;
     if (const auto* r = pad_rule_of(pane)) {
-        float y = ty, px = 1, py = 1;  // where the game has it, and its parents' size
-        uint32_t p = ld32(pane + kPaneParent);
-        for (int i = 0; i < 32 && p && p != t_root; i++, p = ld32(p + kPaneParent)) {
-            const float psy = (float)ldf32(p + kPaneScale + 4);
-            y = (float)ldf32(p + kPaneTrans + 4) - offset_of(p).second + psy * y;
-            px *= (float)ldf32(p + kPaneScale), py *= psy;
-        }
-        const auto m = gamepad_fill::move(*r, y, ky);
-        if (px != 0) nx += m.dx / px;
-        if (py != 0) ny += m.dy / py;
-        nsx *= m.scale, nsy *= m.scale;
+        const auto at = root_place(pane);
+        const auto m = gamepad_fill::move(*r, at.y, ky);
+        if (at.px != 0) nx += m.dx / at.px;
+        if (at.py != 0) ny += m.dy / at.py;
+        nsx *= m.scale, nsy *= r->tall ? m.scale * ky : m.scale;
     } else if (pad_background(pane)) {
         const float k = gamepad_fill::background_scale(ky, (float)ldf32(pane + kPaneSize + 4) * std::fabs(sy));
         nsx *= k, nsy *= k;
+    } else if (pad_curtain(pane)) {
+        const auto at = root_place(pane);
+        if (at.py != 0) ny += at.y * (ky - 1) / at.py;  // (halves and quarters keep meeting in the middle)
+        nsy *= ky;
     }
     const bool moved = nx != tx || ny != ty, scaled = nsx != sx || nsy != sy;
     if (set_offset(pane, nx - tx, ny - ty) || moved || scaled)
@@ -1105,7 +1131,7 @@ extern "C" void site_0287714C(Cpu* c) {
     bool content = true;
     if (pad_filled() && root_on_pad(root_of(pane))) {
         for (uint32_t p = pane; p && content && ld32(p + kPaneParent); p = ld32(p + kPaneParent))
-            if (pad_rule_of(p) || pad_background(p)) content = false;
+            if (pad_rule_of(p) || pad_background(p) || (p == pane && pad_curtain(p))) content = false;
         gx2::emit(gx2::OP_LAYOUT_CONTENT, {content ? 1u : 0u,1,photograph});
         return;
     }

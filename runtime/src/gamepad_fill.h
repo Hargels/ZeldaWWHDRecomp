@@ -67,6 +67,7 @@ struct Rule {
     float up = 0;              // moved by this part of the extra half height (1: with the top edge, -1: the bottom)
     float dx = 0, dy = 0;      // and by layout units (+y up)
     float scale = 1;           // its size, both ways alike
+    bool tall = false;         // as much taller as the picture, about its middle (tints and gradients, not pictures)
 };
 inline const std::vector<Rule>& built_in() {
     // the three tabs (MenuBtns_00) stay on the edge they are drawn at
@@ -75,7 +76,7 @@ inline const std::vector<Rule>& built_in() {
     };
     return rules;
 }
-// one rule a line: NAME [in PARENT] [edge] [up=1] [dx=0] [dy=0] [scale=1]; # starts a comment. A line with an
+// one rule a line: NAME [in PARENT] [edge] [tall] [up=1] [dx=0] [dy=0] [scale=1]; # starts a comment. A line with an
 // unknown word or number is left out and named in errors.
 inline std::vector<Rule> parse(std::istream& in, std::vector<std::string>* errors = nullptr) {
     std::vector<Rule> out;
@@ -87,6 +88,7 @@ inline std::vector<Rule> parse(std::istream& in, std::vector<std::string>* error
         bool good = r.name.size() <= 24;
         for (std::string w; good && words >> w;) {
             if (w == "edge") { r.edge = true; continue; }
+            if (w == "tall") { r.tall = true; continue; }
             if (w == "in") { good = bool(words >> r.in); continue; }
             const size_t eq = w.find('=');
             float* to = nullptr;
@@ -114,6 +116,16 @@ inline Move move(const Rule& r, float root_y, float ky) {
 }
 // a full-screen background covers the taller picture at its own proportions (its sides go past the edges)
 inline float background_scale(float ky, float height) { return height > 0 ? std::max(1.0f, ky * 720 / height) : 1.0f; }
+
+// ---- curtains: the small layouts the game lays over the whole GamePad (NoOperateDRC_00 darkens it whenever it
+// cannot be used: cutscenes, talking, doors). Their panes have no known names, so they are known by their shape: a
+// layout of few panes, and in it a tint, or a half or quarter of one, that reaches the 16:9 picture's top or bottom.
+// They get as much taller as the picture. Captured pictures (PF_) and text (T_) never do.
+inline constexpr int kCurtainPanes = 24;
+inline bool curtain(std::string_view name, float y, float width, float height) {
+    if (name.starts_with("PF_") || name.starts_with("T_")) return false;
+    return width >= 600 && height >= 300 && std::fabs(y) + height / 2 >= 355;
+}
 
 // ---- the rules file
 inline std::string& folder() { static std::string f; return f; }  // set once at the start (load_options)
