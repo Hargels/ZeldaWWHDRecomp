@@ -2761,6 +2761,13 @@ target_include_directories(aspect_particles_test PRIVATE runtime/src runtime/inc
 target_compile_options(aspect_particles_test PRIVATE -UNDEBUG)
 add_test(NAME aspect_particles COMMAND aspect_particles_test)
 
+if(NOT WIN32)
+  add_executable(gamepad_fill_test runtime/tools/gamepad_fill_test.cpp runtime/src/aspect.cpp runtime/src/guest_addr_identity.c)
+  target_include_directories(gamepad_fill_test PRIVATE runtime/src runtime/include)
+  target_compile_options(gamepad_fill_test PRIVATE -UNDEBUG)
+  add_test(NAME gamepad_fill COMMAND gamepad_fill_test)
+endif()
+
 add_executable(gameplay_fov_test runtime/tools/gameplay_fov_test.cpp runtime/src/aspect.cpp runtime/src/guest_addr_identity.c)
 target_include_directories(gameplay_fov_test PRIVATE runtime/src runtime/include)
 target_compile_options(gameplay_fov_test PRIVATE -UNDEBUG)

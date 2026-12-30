@@ -94,6 +94,7 @@ struct Screen {
  std::unique_ptr<Surface> buildingScan;
  // dynamic resolution: scan images of other sizes, kept for the next change (copy_to_scan)
  std::vector<std::unique_ptr<Surface>> scanSpares;
+ float buildingFill=1; // the GamePad: how much taller than 16:9 its own picture is (gamepad_fill.h)
  bool buildingScanDirty=false,buildingScanSrgb=false,scanSrgb=false;
  // Display shape is separate from storage: Half SBS/TAB scans keep eye-sized
  // pixels until final composition, avoiding an upsample followed by a squeeze.

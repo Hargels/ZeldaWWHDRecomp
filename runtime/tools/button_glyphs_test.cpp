@@ -66,6 +66,7 @@ extern "C" void f_025A847C_orig(Cpu*) {}
 extern "C" void f_02704D2C_orig(Cpu*) {}
 extern "C" void f_0282D9C0_orig(Cpu*) {}
 extern "C" void f_02874038_orig(Cpu*) {}
+extern "C" void f_02618EDC_orig(Cpu*) {}
 extern "C" void f_02877100_orig(Cpu*) {}
 extern "C" void f_028F8250_orig(Cpu*) {}
 extern "C" void f_026F8CD0_orig(Cpu*) {}

@@ -1,4 +1,5 @@
 #include "../gamepad_backdrop.h"
+#include "gamepad_fill.h"
 #include "latency_test.h"
 #include "gamepad_backdrop.h"
 #include "background_shaders.h"
@@ -2460,6 +2461,7 @@ Java_org_wwhdrecomp_wwhd_GamePadDisplay_touch(
   if (!down) { input::set_touch(false, 0, 0); return JNI_TRUE; }
   float tx, ty;
   if (!gamepad_touch::map(secondaryTouchBox, x, y, dragging, tx, ty)) return JNI_FALSE;
+  ty = gamepad_fill::native_y(ty, gamepad_fill::shown.load(std::memory_order_relaxed));
   input::set_touch(true, tx, ty);
   return JNI_TRUE;
 }
@@ -3676,6 +3678,7 @@ static void copy_surface_to_scan(Surface* src, uint32_t target) {
   }
   // the size the picture stands for (layout, dynres.h): the scan at the full internal resolution
   s.buildingScan->dyn = src->dyn;
+  if (target == 4) s.buildingFill = gamepad_fill::gamepad_target(src->width, src->height) ? src->ay : 1.0f;
   // FXAA before the HUD (#587, reproj.cpp): the picture's scene was smoothed this frame; not again when shown
   s.buildingScan->smoothed = target != 4 && !stereoEye && src->smoothedFrame == R.frame;
   resample(src, s.buildingScan.get(), 1);
@@ -4226,7 +4229,7 @@ void swap() {
     std::swap(s->scanDisplayExtent,s->buildingScanDisplayExtent);
     s->scanSrgb = s->buildingScanSrgb;
     s->buildingScanDirty = false;
-    if(s==&R.drc)gamepad_backdrop_publish();
+    if(s==&R.drc) { gamepad_backdrop_publish(); gamepad_fill::shown.store(R.drc.buildingFill, std::memory_order_relaxed); }
   }
   service_screenshots();
   service_phone_pictures();
@@ -4289,6 +4292,7 @@ void swap() {
 #ifdef __ANDROID__
     // A physical second display owns the GamePad picture. Keep the requested
     // single-screen mode intact so disconnecting restores its normal fallback.
+    if (!gfx::g_has_drc_window) gamepad_fill::screen_aspect.store(0, std::memory_order_relaxed);
     if (gfx::g_has_drc_window) {
       plan.drc_window = true;
       plan.pip_on = false;
@@ -4301,6 +4305,7 @@ void swap() {
         bool swapped = dual_display::active_swap;
         float w = swapped ? layerW : float(R.drc.width.load());
         float h = swapped ? layerH : float(R.drc.height.load());
+        gamepad_fill::screen_aspect.store(w / h, std::memory_order_relaxed);
         gfx::Box box = gfx::display_layout(w, h, nominal_width(drcScan), nominal_height(drcScan));
         std::lock_guard<std::mutex> guard(secondaryMutex);
         if (!secondaryChanged) {

@@ -1,0 +1,83 @@
+# Test build of the setup app for the AYN Thor (arm64 only): release.yml's android job without the other platforms, the
+# decomp version's parts and publishing. As every build here it has no game code or files: the app makes the game on the
+# device from the player's own copy. It installs beside the official app ("Wind Waker HD" with its own app id).
+name: thor-test
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version shown in the app (vX.Y.Z)"
+        type: string
+        default: "v0.6.3"
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      VERSION: ${{ inputs.version }}
+      ABI: arm64-v8a
+      NDK_VERSION: 30.0.16248370
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: "17"}
+      - uses: ./.github/actions/gradle-cache
+      - uses: ./.github/actions/apt-timeouts
+      - name: NDK and SDK packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;35.0.0"
+      - name: Compiler that runs on Android (cached; about an hour the first time)
+        uses: ./.github/actions/android-compiler
+        with: {abi: arm64-v8a}
+      - run: python3 tools/android/package_toolchain.py --compiler build/compiler/package --out build/compiler/apk-package
+      - name: In-app randomizer (cached)
+        id: rando
+        uses: ./.github/actions/android-rando
+        with: {abi: arm64-v8a}
+      - name: Layout tests of the filled GamePad screen
+        run: |
+          clang -c -Iruntime/include runtime/src/guest_addr_identity.c -o build/identity.o
+          clang++ -std=c++20 -UNDEBUG -Iruntime/src -Iruntime/include runtime/tools/gamepad_fill_test.cpp runtime/src/aspect.cpp build/identity.o -o build/gamepad-fill-test
+          build/gamepad-fill-test
+      - name: Runtime, extractor and runtime SDK (placeholder game code)
+        run: |
+          python3 tools/recomp/stubgen.py build/gen-stub
+          WWHD_VERSION="$VERSION" GEN_DIR="$PWD/build/gen-stub" ANDROID_SDK="$ANDROID_HOME" JOBS=4 android/build_native.sh
+          cmake --build android/build/game --target wwhd-extract --parallel 4
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          python3 tools/android/package_extractor.py --build android/build/game --ndk "$NDK" --abi "$ABI" --out build/extractor-apk
+          python3 tools/android/package_runtime.py --build android/build/game --ndk "$NDK" --abi "$ABI" --out build/runtime-sdk
+          rm "android/app/libs/$ABI/libmain.so"  # the app links the player's own one on the device
+      - name: Embedded Python and setup
+        run: |
+          python3 tools/android/prepare_python.py --abi "$ABI" --ndk "$ANDROID_HOME/ndk/$NDK_VERSION" \
+            --out build/embedded-python --runtime-sdk build/runtime-sdk
+      - name: One test signing key for every run, so updates install over each other
+        uses: actions/cache@v5
+        with:
+          path: ~/.android/debug.keystore
+          key: thor-test-signing-v1
+      - name: APK
+        run: |
+          mkdir -p ~/.android dist
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android \
+            -keypass android -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+          sed -i 's/applicationId "org.wwhdrecomp.wwhd"/applicationId "org.wwhdrecomp.wwhd.thortest"/' android/app/build.gradle
+          sed -i 's/android:targetPackage="org.wwhdrecomp.wwhd"/android:targetPackage="org.wwhdrecomp.wwhd.thortest"/' android/app/src/main/res/xml/shortcuts.xml
+          android/gradlew -p android --no-daemon -PwwhdAbi="$ABI" -PwwhdVersionName="${VERSION#v}-thor${{ github.run_number }}" \
+            -PwwhdVersionCode="${{ github.run_number }}" -PwwhdPythonDir="$PWD/build/embedded-python/package" \
+            -PwwhdToolchainDir="$PWD/build/compiler/apk-package" -PwwhdExtractorDir="$PWD/build/extractor-apk" \
+            -PwwhdRandoDir="${{ steps.rando.outputs.package }}" assembleRelease
+          cp android/app/build/outputs/apk/release/app-release.apk dist/WindWakerHD-thor-test-${{ github.run_number }}.apk
+          python3 tools/release/guard.py dist/*.apk
+      - uses: actions/upload-artifact@v5
+        with:
+          name: thor-test-apk
+          path: dist/*.apk
+          if-no-files-found: error
+          compression-level: 0

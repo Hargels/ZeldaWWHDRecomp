@@ -1,5 +1,6 @@
 #include "vulkan_error.h"
 #include "gamepad_backdrop.h"
+#include "gamepad_fill.h"
 #include "background_shaders.h"
 #include "pass.h"
 #include "deferred_dispatch.h"
@@ -123,6 +124,7 @@ static float parse_scale(const char* e) {
 static std::atomic<float> g_res_requested{parse_scale(getenv("WWHD_RES_SCALE"))};
 static float g_res_frame = g_res_requested.load();  // render thread: the factor for this frame
 static void latch_aspect();
+static float g_pad_ky = 1.0f;  // render thread: how much taller than 16:9 the GamePad's own targets are (gamepad_fill.h)
 static float g_aspect_kx = 1.0f, g_aspect_ky = 1.0f;  // render thread: the aspect's factors for this frame (latch_aspect)
 // dynamic resolution (dynres.h): render thread, the factor of the internal resolution for this frame.
 // Exactly 1 while off, so every size comes out as before.
@@ -190,6 +192,8 @@ static void latch_aspect() {
     if (kx != g_aspect_kx || ky != g_aspect_ky) LOG("[gfx] aspect %.4f: screen targets x%.4f wide, x%.4f tall", a, kx, ky);
     g_aspect_kx = kx;
     g_aspect_ky = ky;
+    if (g_pad_ky != gamepad_fill::render_ky) LOG("[gfx] GamePad targets x%.4f tall", gamepad_fill::render_ky);
+    g_pad_ky = gamepad_fill::render_ky;
 }
 // the game's screen-sized buffers and their reductions (1920x1080 ... 60x33); not the GamePad's
 // (854x480, shown in its own window), not shadow maps, mip chains or textures
@@ -210,6 +214,7 @@ static ScaledCopy scaled_copy_mode(const FormatInfo& fmt);
 static bool g_eyeSizedTargets = true;
 static bool eye_sized(const FormatInfo& fmt);
 bool target_aspect_factors(uint32_t w, uint32_t h, float& kx, float& ky) {
+    if (g_pad_ky != 1.0f && gamepad_fill::gamepad_target(w, h)) return kx = 1.0f, ky = g_pad_ky, true;
     bool on = screen_shaped(w, h, false, 1, 1) && (g_aspect_kx != 1.0f || g_aspect_ky != 1.0f);
     kx = on ? g_aspect_kx : 1.0f;
     ky = on ? g_aspect_ky : 1.0f;
@@ -219,6 +224,10 @@ static void target_aspect(const Surface* s, float& kx, float& ky, bool eyeSize =
     uint32_t width,height;
     if(!s->fmt.compressed&&s->mips==1&&mods::cemu::texture_extent(s->width,s->height,s->format,s->slices,s->tileMode,width,height)){
         kx=float(width)/s->width;ky=float(height)/s->height;return;
+    }
+    if (g_pad_ky != 1.0f && !s->fmt.compressed && s->mips <= 1 && s->slices <= 1 && gamepad_fill::gamepad_target(s->width, s->height)) {
+        kx = 1.0f, ky = g_pad_ky;
+        return;
     }
     bool on = screen_shaped(s->width, s->height, s->fmt.compressed, s->mips, s->slices);
     kx = on ? g_aspect_kx : 1.0f;
@@ -2565,12 +2574,12 @@ static int level_of(float f) {
 // of a scale change.
 static void precreate_levels() {
   draw_locks::Guard locked(draw_locks::kSurfaces);  // (draw threads: a shared cache)
-    static uint64_t epoch=~0ull;static float doneBase=0,doneKx=0,doneKy=0,doneDyn=0;static int doneLevels=0;static bool complete=false;
+    static uint64_t epoch=~0ull;static float doneBase=0,doneKx=0,doneKy=0,donePad=0,doneDyn=0;static int doneLevels=0;static bool complete=false;
     static size_t doneViews=0;
     size_t views=0;
     for(auto& [addr,sp]:R.surfaces) views+=sp->sampledViews.size();  // a surface sampled through a new view: its kept images get it too
-    if(complete&&epoch==R.surfaces.size()&&doneBase==g_res_frame&&doneLevels==dynres::levels()&&doneKx==g_aspect_kx&&doneKy==g_aspect_ky&&doneDyn==g_dyn_frame&&doneViews==views)return;
-    complete=false;epoch=R.surfaces.size();doneViews=views;doneBase=g_res_frame;doneLevels=dynres::levels();doneKx=g_aspect_kx;doneKy=g_aspect_ky;doneDyn=g_dyn_frame;
+    if(complete&&epoch==R.surfaces.size()&&doneBase==g_res_frame&&doneLevels==dynres::levels()&&doneKx==g_aspect_kx&&doneKy==g_aspect_ky&&donePad==g_pad_ky&&doneDyn==g_dyn_frame&&doneViews==views)return;
+    complete=false;epoch=R.surfaces.size();doneViews=views;doneBase=g_res_frame;doneLevels=dynres::levels();doneKx=g_aspect_kx;doneKy=g_aspect_ky;donePad=g_pad_ky;doneDyn=g_dyn_frame;
     const int current=std::max(level_of(g_dyn_frame),0);
     // wanted: the current level (a target not drawn since the change still holds its old image) and its neighbours
     auto wanted=[&](float scale) {

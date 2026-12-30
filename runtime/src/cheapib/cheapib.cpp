@@ -423,7 +423,7 @@ bool drop_op(uint32_t op) {
     case OP_CALL: case OP_SUBMITTED_UNIFORMS: return false;  // (drop_call decides the call and its snapshot)
     // kept: state, synchronisation, presentation and memory coherence
     case OP_SET_REGS: case OP_SET_CONTEXT: case OP_SETUP_CONTEXT: case OP_SET_PROJ_REGS: case OP_INVALIDATE:
-    case OP_FLUSH: case OP_DRAW_DONE: case OP_SWAP: case OP_FENCE: case OP_PEEK_Z: case OP_CHEAPIB_VTX:
+    case OP_FLUSH: case OP_DRAW_DONE: case OP_SWAP: case OP_FENCE: case OP_PEEK_Z: case OP_CHEAPIB_VTX: case OP_GAMEPAD_FILL:
         g.kept_ops++;
         return false;
     default:

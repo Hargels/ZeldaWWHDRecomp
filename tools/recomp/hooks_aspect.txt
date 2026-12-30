@@ -21,3 +21,6 @@
 @025BFFB0 # dSnap_packet::DebugDraw: bl matrixProjectionCtor (r4 the subjects' projection)
 @025C0004 # dSnap_packet::DebugDraw: bl setProjectionMtx (r4 dSnap_project's projection)
 @025BE898 # dSnap_packet::Execute, after Judge: WWHD_PICTO_LOG=1 logs the photo's subjects
+
+# Filled GamePad screen (runtime/src/gamepad_fill.h)
+02618EDC  # hdPointerController::pointerUpdate: a finger on the taller GamePad picture in layout units

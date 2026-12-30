@@ -156,3 +156,15 @@ Off-TV, transitions, scene destruction and inactive modes; a guest write would f
 
 For scripted capture diagnostics, `WWHD_TEST_GAMEPAD_UI_TRACE=1` logs changes to the scene descriptor,
 screen routing and Off-TV mode. It does not measure the pictures.
+
+## Filling a taller second screen (test)
+
+**Settings → Picture → GamePad screen → Fill the GamePad screen (test)** (Android, off by default) draws the GamePad
+picture at the second screen's own shape (the AYN Thor's 31:27) instead of 16:9 between bars. Nothing is stretched or
+cropped: layouts keep their proportions in the middle, menu backgrounds cover the whole screen, and only panes with a
+rule move or grow. Touch follows the panes. The design is described in `runtime/src/gamepad_fill.h`.
+
+While it is on, the settings folder has `gamepad-panes.txt`: every GamePad layout drawn, its panes and their places.
+Rules go into `gamepad-fill.txt` beside it, one per line, read again within a second of a change:
+`NAME [in PARENT] [edge] [up=1] [dx=0] [dy=0] [scale=1]`. `up=1` moves a pane with the top edge, `up=-1` with the
+bottom one, `edge` with the one it is near; `scale` sizes it both ways alike.

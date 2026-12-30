@@ -1,3 +1,4 @@
+#include "gamepad_fill.h"
 #include "mods/mods.h"
 #include "mods/cutscene_skip_host.h"
 #include "../latency_test.h"
@@ -215,7 +216,10 @@ HLE(vpad, VPADRead) {
     static uint16_t last_tx = 0, last_ty = 0;
     if (p.touch) {
         last_tx = (uint16_t)(p.tx * 3883.0f + 92.0f);
-        last_ty = (uint16_t)(4095.0f - p.ty * 3694.0f - 254.0f);
+        // (the port's rules above have the finger on the 16:9 picture; the game gets the whole one, gamepad_fill.h)
+        const float ky = gamepad_fill::shown.load(std::memory_order_relaxed);
+        const float ty = ky == 1.0f ? p.ty : gamepad_fill::full_y(p.ty, ky);
+        last_ty = (uint16_t)(4095.0f - ty * 3694.0f - 254.0f);
     }
     for (uint32_t tp = 0x52; tp <= 0x62; tp += 8) {
         st16(st + tp + 0, last_tx);

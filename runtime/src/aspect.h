@@ -43,6 +43,7 @@ float requested();                 // what the setting asks for now
 // main thread, GX2SwapScanBuffers: latch the aspect for the next game frame, update the game's
 // projections; returns the aspect the render thread should switch to at this swap
 float on_swap();
+float pad_swap();                  // after on_swap: the same for the GamePad's own picture (gamepad_fill.h; 1: 16:9)
 float game();
 float fov_scale();
 void set_fov_scale(float scale); // 1 = authored gameplay FOV; events keep their original FOV

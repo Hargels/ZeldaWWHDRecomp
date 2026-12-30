@@ -37,6 +37,7 @@ void f_025A847C_orig(Cpu*) {}
 void f_02704D2C_orig(Cpu*) {}
 void f_0282D9C0_orig(Cpu*) {}
 void f_02874038_orig(Cpu*) {}
+void f_02618EDC_orig(Cpu*) {}
 void f_028766CC_orig(Cpu*) {}
 void f_02877100_orig(Cpu*) {}
 void f_028F8250_orig(Cpu*) {}

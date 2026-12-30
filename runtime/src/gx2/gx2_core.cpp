@@ -1,3 +1,4 @@
+#include "../gamepad_fill.h"
 #include "gfx/depth_peek.h"
 #include "gfx/capture_schedule.h"
 #include "../fixed_seed.h"
@@ -1441,9 +1442,13 @@ static void execute_op(Op op, const uint32* p, uint32 n) {
         if (render::g_backend->gamepad_backdrop_scope)
             render::g_backend->gamepad_backdrop_scope(g_regs, n && p[0]);
         break;
+    case OP_GAMEPAD_FILL:
+        if (n) gamepad_fill::render_ky = bitsf(p[0]);  // latched with the frame aspect at the swap that follows
+        break;
     case OP_LAYOUT_ROOT: {
         float kx, ky;
-        aspect::layout_root_target(p[0], render::target_aspect_factors(g_regs[mmCB_COLOR0_TILE] & 0xFFFF, g_regs[mmCB_COLOR0_FRAG], kx, ky));
+        const uint32_t w = g_regs[mmCB_COLOR0_TILE] & 0xFFFF, h = g_regs[mmCB_COLOR0_FRAG];
+        aspect::layout_root_target(p[0], !gamepad_fill::gamepad_target(w, h) && render::target_aspect_factors(w, h, kx, ky));
         break;
     }
     // 60 fps (generated, framegen.h): only emitted while it is on
@@ -2252,7 +2257,17 @@ HLE(gx2, GX2SwapScanBuffers) {
         LOG("%s", buf);
     }
     gfx::display_read_gamepad_ui(); // read-only; no guest reads outside auto, a pending pause view or the mouse hosts' menu watch
-    float a = aspect::on_swap();  // aspect ratio of the next frame (game projections, render targets)
+    float frame_aspect = 0;
+    {
+        // the GamePad picture's height travels in front of the swap, only when it changes (gamepad_fill.h)
+        static float sent = 1.0f;
+        frame_aspect = aspect::on_swap();
+        if (const float ky = aspect::pad_swap(); ky != sent) {
+            sent = ky;
+            emit_host(OP_GAMEPAD_FILL, {fbits(ky)});
+        }
+    }
+    float a = frame_aspect;  // aspect ratio of the next frame (game projections, render targets)
     uint32 ab;
     memcpy(&ab, &a, 4);
     // the frame drew no new logic step (an interpolation hold pass): for the render-thread profiler

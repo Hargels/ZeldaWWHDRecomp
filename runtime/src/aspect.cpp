@@ -29,6 +29,7 @@
 #include "gfx/gamepad_backdrop.h"
 #include "button_glyphs.h"
 #include "aspect_panes.h"
+#include "gamepad_fill.h"
 #include "aspect_picto.h"
 #include "pane_name_filter.h"
 #include "shared_patch.h"
@@ -42,7 +43,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -140,6 +144,11 @@ float vert_plus_fovy(float fovyDeg, float ky) {
 // f(fovy), f(aspect) of a projection / clipper call of the main camera (fovy in degrees, or radians)
 // With original FOV at 16:9 every hook leaves the game's values untouched.
 bool original() { return g_game == kBase; }
+// the GamePad's own picture, how many times taller than 16:9 the frame being built draws it (gamepad_fill.h)
+std::atomic<float> g_pad_ky{1.0f};
+bool pad_filled() { return g_pad_ky.load(std::memory_order_relaxed) != 1.0f; }
+// nothing about the layouts of either picture changes
+bool layouts_original() { return original() && !pad_filled(); }
 void adjust_projection_args(Cpu* c, int fovyReg, int aspectReg, bool radians = false, bool gameplayCamera = true) {
     const float fov = gameplayCamera ? gameplay_fov_scale() : 1.0f;
     if (original() && fov == 1.0f && !ours((float)c->f[aspectReg].ps0)) return;
@@ -279,6 +288,8 @@ void set_fov_scale(float scale) {
     LOG("[camera] gameplay FOV scale %.2f (cutscenes excluded)",g_fov_requested.load());
 }
 static uint64_t g_swaps = 0, g_changed_swap = 0;
+static float g_pad_render = 1.0f;  // main thread: the GamePad picture of the frame being submitted
+float pad_swap() { return g_pad_render; }
 uint64_t game_frame() { return g_swaps; }
 
 float on_swap() {
@@ -313,6 +324,23 @@ float on_swap() {
     if (changed) {
         LOG("[aspect] game aspect %.4f from swap %llu", a, (unsigned long long)swaps);
         g_changed_swap = swaps;
+    }
+    // the GamePad's own picture, in step with it: its targets follow one swap later too
+    g_pad_render = g_pad_ky.load();
+    const float ky = gamepad_fill::requested();
+    if (ky != g_pad_render) {
+        g_pad_ky = ky;
+        g_changed_swap = swaps;
+        gamepad_fill::epoch++;
+        LOG("[gamepad fill] GamePad picture %.4f times as tall as 16:9 from swap %llu", ky, (unsigned long long)swaps);
+    }
+    if (pad_filled() && swaps % 30 == 0) {
+        std::vector<std::string> errors;
+        if (gamepad_fill::reload(&errors)) {
+            const auto* rules = gamepad_fill::from_file();
+            LOG("[gamepad fill] gamepad-fill.txt: %zu rules", rules ? rules->size() : size_t(0));
+            for (const auto& e : errors) LOG("[gamepad fill] gamepad-fill.txt, not understood: %s", e.c_str());
+        }
     }
     return render;
 }
@@ -501,7 +529,7 @@ std::mutex g_root_mu;
 // report instead flipped them between anchored and not every few frames (the Wind's Requiem
 // backdrop letterboxed and full screen in turn). Their GamePad draws then see TV matrices, which
 // for these layouts only means full-screen backgrounds stretched past the GamePad's edges.
-struct RootSeen { uint32_t root; uint64_t tv, drc; };
+struct RootSeen { uint32_t root; uint64_t tv, drc; bool pad; };  // pad: the last one was the GamePad's own 854x480
 std::vector<RootSeen> g_root_tv;
 bool root_on_tv(uint32_t root) {
     std::lock_guard<std::mutex> lk(g_root_mu);
@@ -509,19 +537,31 @@ bool root_on_tv(uint32_t root) {
         if (e.root == root) return e.tv && (e.tv >= e.drc || game_frame() + 1 <= e.tv + 3);
     return true;  // not reported (yet): layouts are TV layouts unless seen on the GamePad
 }
-void set_root_tv(uint32_t root, bool tv) {
+// a layout only the GamePad's own screen draws
+bool root_on_pad(uint32_t root) {
+    std::lock_guard<std::mutex> lk(g_root_mu);
+    for (auto& e : g_root_tv)
+        if (e.root == root) return e.pad && e.drc > e.tv && !(e.tv && game_frame() + 1 <= e.tv + 3);
+    return false;
+}
+void set_root_tv(uint32_t root, bool tv, bool pad) {
     std::lock_guard<std::mutex> lk(g_root_mu);
     uint64_t now = game_frame() + 1;  // +1: 0 means never
     for (auto& e : g_root_tv)
-        if (e.root == root) { (tv ? e.tv : e.drc) = now; return; }
+        if (e.root == root) {
+            (tv ? e.tv : e.drc) = now;
+            if (!tv) e.pad = pad;
+            return;
+        }
     if (g_root_tv.size() > 256) g_root_tv.erase(g_root_tv.begin());
-    g_root_tv.push_back({root, tv ? now : 0, tv ? 0 : now});
+    g_root_tv.push_back({root, tv ? now : 0, tv ? 0 : now, !tv && pad});
 }
 
 // the anchoring state each root's matrices were last computed with: a root whose state changes
 // (its screen became known, the aspect changed) recomputes its whole tree once
-std::vector<std::pair<uint32_t, bool>> g_root_calc;
-bool anchor_changed(uint32_t root, bool anchor) {
+// (0 as authored, 1 anchored on the TV, 2 + the rules' epoch: on a filled GamePad screen)
+std::vector<std::pair<uint32_t, uint32_t>> g_root_calc;
+bool anchor_changed(uint32_t root, uint32_t anchor) {
     std::lock_guard<std::mutex> lk(g_root_mu);
     for (auto& e : g_root_calc)
         if (e.first == root) {
@@ -641,6 +681,100 @@ mods::hudparts::Change part_change(uint32_t root, uint32_t pane, int part, float
 
 thread_local uint32_t t_root = 0;   // layout root whose matrices are being computed
 thread_local bool t_anchor = false; // ... and it is a TV layout at another aspect ratio
+thread_local bool t_pad = false;    // ... or one of the GamePad's own on a filled screen (gamepad_fill.h)
+
+// ---- the GamePad's own layouts on a filled screen
+uint32_t root_of(uint32_t pane) {
+    for (int i = 0; i < 32 && ld32(pane + kPaneParent); i++) pane = ld32(pane + kPaneParent);
+    return pane;
+}
+bool pane_in(uint32_t pane, std::string_view name) {
+    uint32_t p = ld32(pane + kPaneParent);
+    for (int i = 0; i < 32 && p; i++, p = ld32(p + kPaneParent))
+        if (name_of(p) == name) return true;
+    return false;
+}
+const gamepad_fill::Rule* pad_rule_of(uint32_t pane) {
+    const auto name = name_of(pane);
+    auto find = [&](const std::vector<gamepad_fill::Rule>& rules) -> const gamepad_fill::Rule* {
+        for (const auto& r : rules)
+            if (r.name == name && (r.in.empty() || pane_in(pane, r.in))) return &r;
+        return nullptr;
+    };
+    if (const auto* own = gamepad_fill::from_file())
+        if (const auto* r = find(*own)) return r;
+    return find(gamepad_fill::built_in());
+}
+// a full-screen background, filter or wipe (the TV's rules name them)
+bool pad_background(uint32_t pane) {
+    const auto* r = rule_of(pane);
+    return r && r->rule == panes::Rule::Fill;
+}
+void calculate_pad_pane(Cpu* c) {
+    const uint32_t pane = c->r[3];
+    const float ky = g_pad_ky.load(std::memory_order_relaxed);
+    const float tx = (float)ldf32(pane + kPaneTrans), ty = (float)ldf32(pane + kPaneTrans + 4);
+    const float sx = (float)ldf32(pane + kPaneScale), sy = (float)ldf32(pane + kPaneScale + 4);
+    float nx = tx, ny = ty, nsx = sx, nsy = sy;
+    if (const auto* r = pad_rule_of(pane)) {
+        float y = ty, px = 1, py = 1;  // where the game has it, and its parents' size
+        uint32_t p = ld32(pane + kPaneParent);
+        for (int i = 0; i < 32 && p && p != t_root; i++, p = ld32(p + kPaneParent)) {
+            const float psy = (float)ldf32(p + kPaneScale + 4);
+            y = (float)ldf32(p + kPaneTrans + 4) - offset_of(p).second + psy * y;
+            px *= (float)ldf32(p + kPaneScale), py *= psy;
+        }
+        const auto m = gamepad_fill::move(*r, y, ky);
+        if (px != 0) nx += m.dx / px;
+        if (py != 0) ny += m.dy / py;
+        nsx *= m.scale, nsy *= m.scale;
+    } else if (pad_background(pane)) {
+        const float k = gamepad_fill::background_scale(ky, (float)ldf32(pane + kPaneSize + 4) * std::fabs(sy));
+        nsx *= k, nsy *= k;
+    }
+    const bool moved = nx != tx || ny != ty, scaled = nsx != sx || nsy != sy;
+    if (set_offset(pane, nx - tx, ny - ty) || moved || scaled)
+        st8(pane + kPaneFlags, ld8(pane + kPaneFlags) | kPaneMtxDirty);
+    if (moved) { stf32(pane + kPaneTrans, nx); stf32(pane + kPaneTrans + 4, ny); }
+    if (scaled) { stf32(pane + kPaneScale, nsx); stf32(pane + kPaneScale + 4, nsy); }
+    f_028766CC_orig(c);
+    if (moved) { stf32(pane + kPaneTrans, tx); stf32(pane + kPaneTrans + 4, ty); }
+    if (scaled) { stf32(pane + kPaneScale, sx); stf32(pane + kPaneScale + 4, sy); }
+}
+// gamepad-panes.txt: each GamePad layout once, and again when its panes changed (at most kPaneLists): what a
+// rule can name and where it is. Places and sizes only.
+void list_pad_layout(uint32_t root) {
+    constexpr size_t kPaneLists = 200;
+    if (gamepad_fill::folder().empty()) return;
+    static std::mutex mu;
+    static std::unordered_map<uint32_t, uint64_t> next;
+    static std::unordered_map<uint64_t, bool> written;
+    std::lock_guard<std::mutex> lk(mu);
+    if (written.size() >= kPaneLists) return;
+    if (auto& at = next[root]; game_frame() < at) return;
+    else at = game_frame() + 60;
+    std::string text;
+    uint64_t hash = 14695981039346656037ull;
+    auto add = [&](auto&& self, uint32_t p, int depth) -> void {
+        if (depth > 32 || text.size() > 512 * 1024) return;
+        const auto name = name_of(p);
+        const bool visible = ld8(p + kPaneFlags) & 1;  // (nw::lyt: bit 0, visible)
+        for (char ch : name) hash = (hash ^ uint8_t(ch)) * 1099511628211ull;
+        hash = (hash ^ uint8_t(depth * 2 + visible)) * 1099511628211ull;
+        char line[256];
+        snprintf(line, sizeof line, "%*s%.*s%s at %.1f,%.1f size %.1fx%.1f scale %.3f,%.3f drawn at %.1f,%.1f alpha %u\n", depth * 2, "",
+                 int(name.size()), name.data(), visible ? "" : " (hidden)", (float)ldf32(p + kPaneTrans), (float)ldf32(p + kPaneTrans + 4),
+                 (float)ldf32(p + kPaneSize), (float)ldf32(p + kPaneSize + 4), (float)ldf32(p + kPaneScale), (float)ldf32(p + kPaneScale + 4),
+                 (float)ldf32(p + kPaneGlobal + 12), (float)ldf32(p + kPaneGlobal + 28), unsigned(ld8(p + kPaneAlpha)));
+        text += line;
+        const uint32_t sentinel = p + kPaneChildren;
+        for (uint32_t ch = ld32(sentinel); ch && ch != sentinel; ch = ld32(ch)) self(self, ch, depth + 1);
+    };
+    add(add, root, 0);
+    if (!written.emplace(hash, true).second) return;
+    static std::ofstream file(std::filesystem::path(gamepad_fill::folder()) / "gamepad-panes.txt", std::ios::trunc);
+    file << "== layout " << written.size() << ", frame " << game_frame() << ", " << g_pad_ky.load() << " times as tall\n" << text << std::flush;
+}
 }  // namespace
 }  // namespace aspect
 
@@ -683,9 +817,10 @@ static void calculate_aspect_pane(Cpu* c) {
     hud_factors(g_game, hkx, hky);
     if (!parent) {  // a layout's root: decide for the whole tree
         uint32_t saveRoot = t_root;
-        bool saveAnchor = t_anchor;
+        bool saveAnchor = t_anchor, savePad = t_pad;
         t_root = pane;
-        t_anchor = (kx != 1.0f || ky != 1.0f) && root_on_tv(pane);
+        t_pad = pad_filled() && root_on_pad(pane);
+        t_anchor = !t_pad && (kx != 1.0f || ky != 1.0f) && root_on_tv(pane);
         // Only roots identified as world markers use projected placement. Menu selectors and map
         // layers also translate their roots, but those translations stay in native layout space.
         float tx = (float)ldf32(pane + kPaneTrans), ty = (float)ldf32(pane + kPaneTrans + 4);
@@ -700,15 +835,17 @@ static void calculate_aspect_pane(Cpu* c) {
             if (seen[nm]++ == 0) LOG("[aspect] placed root '%s' at %.1f, %.1f", nm.c_str(), tx, ty);
         }
         // matrices are only recomputed for dirty panes: after an aspect change, the whole tree
-        if (anchor_changed(pane, t_anchor) || (g_changed_swap && g_swaps - g_changed_swap < 4)) c->r[5] = 1;
+        if (anchor_changed(pane, t_pad ? 2 + gamepad_fill::epoch.load() : t_anchor ? 1 : 0) || (g_changed_swap && g_swaps - g_changed_swap < 4)) c->r[5] = 1;
         if (placed) { stf32(pane + kPaneTrans, tx * kx); stf32(pane + kPaneTrans + 4, ty * ky); }
         set_offset(pane, placed ? tx * (kx - 1.0f) : 0.0f, placed ? ty * (ky - 1.0f) : 0.0f);
         f_028766CC_orig(c);
         if (placed) { stf32(pane + kPaneTrans, tx); stf32(pane + kPaneTrans + 4, ty); }
         t_root = saveRoot;
         t_anchor = saveAnchor;
+        t_pad = savePad;
         return;
     }
+    if (t_pad) return calculate_pad_pane(c);
     if (const int part = mods::hud_part_of(pane); part >= 0) return calculate_hud_part(c, part, t_anchor, kx, ky, hkx, hky);
     if (!t_anchor) {
         if (parent == t_root) set_offset(pane, 0, 0);
@@ -846,8 +983,8 @@ extern "C" void hook_02877100(Cpu* c) {
     // scene (only while one of them is on; hud_layout.h)
     if (!ld32(pane + kPaneParent) && hud_layout::marked()) gx2::emit(gx2::OP_HUD_LAYOUT, {});
     // (at 16:9 only the player's own HUD layout asks which screen a layout is on)
-    if (original() && !ld32(pane + kPaneParent) && mods::hud_parts_used()) gx2::emit(gx2::OP_LAYOUT_ROOT, {pane});
-    if (original()) { plain ? f_02877100_orig(c) : button_glyphs::draw_pane(c, f_02877100_orig); return; }
+    if (layouts_original() && !ld32(pane + kPaneParent) && mods::hud_parts_used()) gx2::emit(gx2::OP_LAYOUT_ROOT, {pane});
+    if (layouts_original()) { plain ? f_02877100_orig(c) : button_glyphs::draw_pane(c, f_02877100_orig); return; }
     uint32_t parent = ld32(pane + kPaneParent);
     if (!parent) {
 #if WWHD_ONLINE
@@ -861,7 +998,8 @@ extern "C" void hook_02877100(Cpu* c) {
         }
 #endif
         gx2::emit(gx2::OP_LAYOUT_ROOT, {pane});
-    } else {
+        if (pad_filled() && root_on_pad(pane)) list_pad_layout(pane);
+    } else if (!original()) {
         // Preserve the existing hiding rule for anchored HUD/world markers. Menu containers
         // use per-DrawSelf clipping instead: their visible children may cross this boundary.
         uint32_t child = pane, root = parent;
@@ -887,7 +1025,7 @@ extern "C" void hook_02877100(Cpu* c) {
 // divided by kx, ky) when the target is the TV picture (gx2_core.cpp OP_SET_PROJ_REGS)
 static thread_local int t_tag = 0;
 static void with_tv_projection(Cpu* c, void (*fn)(Cpu*)) {
-    if (aspect::original()) { fn(c); return; }
+    if (aspect::layouts_original()) { fn(c); return; }
     t_tag++;
     fn(c);
     t_tag--;
@@ -897,8 +1035,9 @@ bool tagged_projection() { return t_tag > 0; }
 void layout_root_target(uint32_t root, bool tv) {
     // The renderers know the TV's targets by their widened shape, so never at 16:9: there, by the size of the
     // colour target bound now (mmCB_COLOR0_TILE, mmCB_COLOR0_FRAG: its guest width and height, gx2_resources.cpp)
-    if (original() && mods::hud_parts_used()) tv = hud_layout::tv_picture(gx2::regs()[0xA030] & 0xFFFF, gx2::regs()[0xA038]);
-    set_root_tv(root, tv);
+    const uint32_t width = gx2::regs()[0xA030] & 0xFFFF, height = gx2::regs()[0xA038];
+    if (original() && (mods::hud_parts_used() || pad_filled())) tv = hud_layout::tv_picture(width, height);
+    set_root_tv(root, tv, gamepad_fill::gamepad_target(width, height));
 }
 }  // namespace aspect
 
@@ -909,6 +1048,21 @@ extern "C" void hook_02874038(Cpu* c) { with_tv_projection(c, f_02874038_orig); 
 extern "C" void f_028F8250_orig(Cpu* c);
 extern "C" void hook_028F8250(Cpu* c) { with_tv_projection(c, f_028F8250_orig); }
 
+
+// hdPointerController::pointerUpdate(this, ...): a finger on the GamePad as layout units from the centre
+// (+0x19C x, y; whole numbers at +0x194; +0xC bit 0: there is one). On a filled screen the
+// picture's height stands for more units than 720.
+extern "C" void f_02618EDC_orig(Cpu* c);
+extern "C" void hook_02618EDC(Cpu* c) {
+    const uint32_t pointer = c->r[3];
+    f_02618EDC_orig(c);
+    const float ky = gamepad_fill::shown.load(std::memory_order_relaxed);
+    if (ky == 1.0f || !(ld32(pointer + 0xC) & 1)) return;
+    const float y = gamepad_fill::pointer_y((float)ldf32(pointer + 0x1A0), ky);
+    if (!std::isfinite(y) || std::fabs(y) > 4096) return;
+    stf32(pointer + 0x1A0, y);
+    st32(pointer + 0x198, uint32_t(int32_t(y)));
+}
 
 // a loaded save state brings layout matrices cached under whatever aspect was active when it was
 // saved: forget which roots were computed, so each recomputes its whole tree once
@@ -936,7 +1090,7 @@ extern "C" void site_0287714C(Cpu* c) {
     // Cached prompts/dialogue can be recorded in mono and replayed after 3D is
     // enabled. Keep their 2D identity in the list, independent of the mode at
     // recording time. Immediate original-aspect mono still needs no markers.
-    const bool scoped=gx2::recording_display_list()||!original()||stereo::requestedMode!=stereo::Off;
+    const bool scoped=gx2::recording_display_list()||!layouts_original()||stereo::requestedMode!=stereo::Off;
     // Remember the decision until the matching return, even if the user changes
     // modes during DrawSelf.
     if(scoped||!t_layoutScopes.empty())t_layoutScopes.push_back(scoped);
@@ -945,10 +1099,16 @@ extern "C" void site_0287714C(Cpu* c) {
     // The Pictobox and album display a captured photograph in this pane.
     // Its pixels, like the guest's saved photo, belong to one camera.
     const uint32_t photograph = name_of(pane) == "PF_Pictograph_00";
-    if (original()) { gx2::emit(gx2::OP_LAYOUT_CONTENT, {0,1,photograph}); return; }
+    if (layouts_original()) { gx2::emit(gx2::OP_LAYOUT_CONTENT, {0,1,photograph}); return; }
     // content unless the pane or one of its parents has a rule (it may reach past the 16:9 region)
     // or the layout is placed at an actor
     bool content = true;
+    if (pad_filled() && root_on_pad(root_of(pane))) {
+        for (uint32_t p = pane; p && content && ld32(p + kPaneParent); p = ld32(p + kPaneParent))
+            if (pad_rule_of(p) || pad_background(p)) content = false;
+        gx2::emit(gx2::OP_LAYOUT_CONTENT, {content ? 1u : 0u,1,photograph});
+        return;
+    }
     for (uint32_t p = pane; p && content; p = ld32(p + kPaneParent)) {
         if (ld32(p + kPaneParent) ? rule_of(p) != nullptr
                                   : (ldf32(p + kPaneTrans) != 0 || ldf32(p + kPaneTrans + 4) != 0) && has_world_anchor(p))
@@ -1090,6 +1250,15 @@ extern "C" void f_0282D9C0_orig(Cpu*);
 extern "C" void hook_0282D9C0(Cpu* c) {
     const uint32_t emitter=c->r[3]-0x9c, projection=c->r[5];
     const uint32_t group=ld8(emitter+0x262);
+    if (group>10 && aspect::pad_filled()) {  // the GamePad's own effects (the song list's 11): round on the taller picture
+        const float ky=aspect::g_pad_ky.load();
+        uint32_t saved[4];
+        for (unsigned i=0;i<4;++i) saved[i]=ld32(projection+16+4*i);
+        for (unsigned i=0;i<4;++i) stf32(projection+16+4*i,float(ldf32(projection+16+4*i))/ky);
+        f_0282D9C0_orig(c);
+        for (unsigned i=0;i<4;++i) st32(projection+16+4*i,saved[i]);
+        return;
+    }
     if (group<7 || group>10) { f_0282D9C0_orig(c); return; }
     const float x=ldf32(emitter+0x22c), y=ldf32(emitter+0x230);
     float dx=0,dy=0,fade=1.f,size=1.f;

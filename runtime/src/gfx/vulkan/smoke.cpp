@@ -1,3 +1,4 @@
+#include "gamepad_fill.h"
 #include "record_worker.h"
 #include "pass.h"
 #ifdef __ANDROID__
@@ -533,6 +534,22 @@ void depth_copy_check() {
  check(*target,84,36,168,72,1,"depth target after a resolution change differs");
  set_frame_aspect(16.0f/9.0f);set_res_scale(1);latch_res_scale();
  require(find_or_create_surface(d,true)==target&&target->extent.width==64,"depth target did not return to its guest size");
+ // the filled GamePad screen (gamepad_fill.h): only the GamePad's own targets get taller, and go back
+ {
+  SurfaceDesc pad;pad.addr=mem::host_alloc(854*480*4,256);pad.width=854;pad.height=480;pad.pitch=864;pad.format=0x1a;pad.dim=1;pad.slices=1;
+  Surface* own=find_or_create_surface(pad,true);
+  require(own&&own->extent.width==854&&own->extent.height==480,"GamePad target extent differs");
+  const float tall=gamepad_fill::tall(1240.0f/1080.0f);
+  float kx=0,ky=0;
+  require(!target_aspect_factors(854,480,kx,ky)&&kx==1&&ky==1,"GamePad target has factors at 16:9");
+  gamepad_fill::render_ky=tall;latch_res_scale();
+  require(find_or_create_surface(pad,true)==own&&own->extent.width==854&&std::abs(int(own->extent.height)-744)<=1,"GamePad target did not take the second screen's shape");
+  require(target_aspect_factors(854,480,kx,ky)&&kx==1&&ky==tall&&!target_aspect_factors(1280,720,kx,ky),"GamePad factors differ");
+  require(find_or_create_surface(d,true)==target&&target->extent.height==36,"a TV target followed the GamePad's shape");
+  gamepad_fill::render_ky=1;latch_res_scale();
+  require(find_or_create_surface(pad,true)==own&&own->extent.height==480,"GamePad target did not return to 16:9");
+  fprintf(stderr,"[renderer smoke] filled GamePad screen: 854x480 targets 854x744 and back passed\n");
+ }
  g_depthCopyOverride=override;
  fprintf(stderr,"[renderer smoke] depth/stencil target resized by aspect ratio and resolution without blits passed\n");
 }

@@ -47,6 +47,7 @@ extern "C" void hook_028766CC(Cpu*);
 extern "C" void hook_02877100(Cpu*);
 extern "C" {
 void f_02874038_orig(Cpu*) {}
+void f_02618EDC_orig(Cpu*) {}
 void f_028766CC_orig(Cpu* c) {
     if(c->r[3]==root) {
         c->r[3]=pane;hook_028766CC(c);c->r[3]=root;
