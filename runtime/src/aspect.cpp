@@ -752,7 +752,10 @@ void calculate_pad_pane(Cpu* c) {
         nsx *= m.scale, nsy *= r->tall ? m.scale * ky : m.scale;
     } else if (pad_background(pane)) {
         const float k = gamepad_fill::background_scale(ky, (float)ldf32(pane + kPaneSize + 4) * std::fabs(sy));
-        nsx *= k, nsy *= k;
+        // PF_: a picture the game took of this screen (Pause_00, BlurBG_00), so already of its shape: it lies
+        // exactly over what it was taken of, only as much taller as the screen
+        if (!name_of(pane).starts_with("PF_")) nsx *= k;
+        nsy *= k;
     } else if (pad_curtain(pane)) {
         const auto at = root_place(pane);
         if (at.py != 0) ny += at.y * (ky - 1) / at.py;  // (halves and quarters keep meeting in the middle)

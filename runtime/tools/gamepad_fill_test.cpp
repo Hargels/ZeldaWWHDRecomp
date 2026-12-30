@@ -148,6 +148,15 @@ int main() {
         st8(dim + 0x44, 0x11); st8(pane(dim, 1) + 0x44, 0x11); calc(dim);
         assert(gs(pane(dim, 1)) == 1);
     }
+    // a picture the game took of the whole (taller) screen lies exactly over it: wider would double the menu
+    {
+        const uint32_t pause = base + 0x8000, shot = pane(pause, 0);
+        make(pause, "RootPane", 0, 0, 0, 1280, 720);
+        make(shot, "PF_PauseDRC_00", pause, 0, 0, 1280, 720);
+        draw(pause, false); calc(pause);
+        assert(ldf32(shot + 0x48) == 1 && about(gs(shot), ky) && content_of(shot) == 0);
+        assert(about(ldf32(pane(pad, 0) + 0x48), ky));  // a drawn background keeps its proportions
+    }
     // the player's own rules win, and a layout that was calculated follows them
     store(std::make_shared<const std::vector<Rule>>(std::vector<Rule>{{"L_BtnItemIcon_00", "", false, 0.5f, 0, 0, 1.25f}, {"N_MenuBtn_00", "", false}}));
     calc(pad);
